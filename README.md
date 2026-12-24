@@ -37,6 +37,7 @@ A GitHub Actions workflow runs daily at 06:00 UTC:
 ```
 
 - **Look an ID up in all sections.** A Conditional Access policy, for example, also lists the guest user types as roles.
+- **Two IDs can have the same name**, for example two versions of a security key. Compare IDs, not names.
 - **Updated daily** after the settings, without changing `last-updated.json`.
 - **A name that is published stays.** New IDs are added. If a source gives another name, or an ID disappears, nothing changes in the file.
 - **To correct a name**, change it in `data/names.json`.

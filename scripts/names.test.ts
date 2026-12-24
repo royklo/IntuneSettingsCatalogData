@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SOURCES, emptyNames, readSchema, serialize, updateNames, validateNames } from './names';
+import { SOURCES, emptyNames, formatReport, readSchema, serialize, updateNames, validateNames } from './names';
 
 const id = (n: number) => `${String(n).padStart(8, '0')}-aaaa-4bbb-8ccc-dddddddddddd`;
 const rolesPage = (rows: [string, string][]) =>
@@ -25,7 +25,7 @@ const schema = (extra = '') => `<edmx:Edmx><Schema Namespace="microsoft.graph" A
 </Schema></edmx:Edmx>`;
 
 const good = (): Record<string, string> => ({
-  'roles-docs': rolesPage([1, 2, 3, 4, 5].map((n) => [id(n), `Role ${n}`])),
+  'roles-docs': rolesPage([3, 1, 2, 5, 4].map((n) => [id(n), `Role ${n}`])),
   'passkeys-docs': passkeyPage([[id(20), 'Key A'], [id(21), 'Key B']]),
   'apps-graph': csv([[id(30), 'App "A", Inc'], [id(31), 'App B'], [id(32), '']], 'Graph') + `\r\n"${id(39)}","Not an app","","EntraDocs"`,
   'apps-docs': learnPage([[id(31), 'Other name for B'], [id(33), 'App C']]),
@@ -132,7 +132,7 @@ test('a names file with a mistake in it is not accepted', () => {
 
 test('the Conditional Access schema is read with nested, base and derived types and enum values', () => {
   assert.deepEqual(readSchema(schema()), [
-    'conditions.kinds', 'conditions.parent', 'controlKind = block', 'controlKind = mfa', 'id', 'session.hours', 'session.isEnabled',
+    'conditions.kinds', 'conditions.parent', 'controlKind = block', 'controlKind = mfa', 'id', 'session is a derivedControl', 'session.hours', 'session.isEnabled',
   ]);
 });
 
@@ -156,10 +156,90 @@ test('a broken schema is refused and never reported as removals', async () => {
   assert.doesNotMatch(second.report[0], /Removed/);
 });
 
-test('names in a report cannot mention people or break the layout', async () => {
-  const page = good()['roles-docs'].replace('[Role 1]', '[@someone `x`]');
-  const { report } = await run({ ...good(), 'roles-docs': page }, { ...emptyNames(), roles: { [id(1)]: 'Role 1' } });
-  assert.match(report[0], /`@someone 'x'`/);
+test('text from a source cannot mention people or break the layout of a report', async () => {
+  const reviewed = { ...emptyNames(), roles: { [id(1)]: 'Role 1' } };
+  const name = await run({ ...good(), 'roles-docs': good()['roles-docs'].replace('[Role 1]', '[Role @someone]') }, reviewed);
+  assert.match(name.report[0], /says `Role @someone`/);
+  const badId = await run({ ...good(), 'apps-community': csv([['x` @someone', 'App D']], 'GitHub') });
+  assert.match(badId.report[0], /`x' @someone`/);
+});
+
+test('one entry less in a small source is normal', async () => {
+  const pages = { ...good(), 'apps-docs': learnPage([31, 33, 35, 36].map((n) => [id(n), `Docs app ${n}`])) };
+  const first = await run(pages);
+  const second = await run({ ...pages, 'apps-docs': learnPage([31, 33, 35].map((n) => [id(n), `Docs app ${n}`])) }, first.names, first.state);
+  assert.deepEqual(second.report, []);
+  assert.deepEqual(second.state.failing, []);
+});
+
+test('a table without rows is refused, also the first time', async () => {
+  const { report, state } = await run({ ...good(), 'roles-docs': rolesPage([]) });
+  assert.equal(report.length, 1);
+  assert.deepEqual(state.failing, ['roles-docs']);
+});
+
+for (const bad of ['a\tb', 'Microsoft\u202eTeams', '<b>x</b>', '=HYPERLINK("x")', 'A &copy; B', 'x'.repeat(201)]) {
+  test(`a name that is not plain text is refused: ${JSON.stringify(bad.slice(0, 20))}`, async () => {
+    const { names, report } = await run({ ...good(), 'apps-community': csv([[id(34), bad]], 'GitHub') });
+    assert.equal(names.apps[id(34)], undefined);
+    assert.equal(report.length, 1);
+    assert.throws(() => validateNames({ ...emptyNames(), apps: { [id(1)]: bad } }));
+  });
+}
+
+test('page code in a Microsoft docs name is turned into text', async () => {
+  const { names } = await run({ ...good(), 'passkeys-docs': passkeyPage([[id(20), 'A &amp; B\\_C \\| D']]) });
+  assert.equal(names.passkeys[id(20)], 'A & B_C | D');
+});
+
+test('a community name that another ID already has is left out', async () => {
+  const { names, report } = await run({ ...good(), 'apps-community': csv([[id(35), 'app b'], [id(34), 'App D']], 'GitHub') });
+  assert.equal(names.apps[id(35)], undefined);
+  assert.equal(names.apps[id(34)], 'App D');
+  assert.deepEqual(report, []);
+});
+
+test('IDs are published in lowercase, a byte order mark is ignored and the input is not changed', async () => {
+  const before = emptyNames();
+  const { names } = await run({ ...good(), 'apps-community': '\uFEFF' + csv([[id(34).toUpperCase(), 'App D']], 'GitHub') }, before);
+  assert.equal(names.apps[id(34)], 'App D');
+  assert.deepEqual(before, emptyNames());
+});
+
+test('a difference that is solved is forgotten, and reported again if it comes back', async () => {
+  const other = { ...good(), 'roles-docs': good()['roles-docs'].replace('[Role 1]', '[Role one]') };
+  const first = await run(good());
+  const second = await run(other, first.names, first.state);
+  const third = await run(good(), second.names, second.state);
+  assert.deepEqual(third.state.differences, {});
+  assert.equal((await run(other, third.names, third.state)).report.length, 1);
+});
+
+test('a new derived type, an empty type and a link to a large type are all seen, and the link is not followed', () => {
+  const xml = schema('<Property Name="empty" Type="graph.emptyType" /><NavigationProperty Name="owner" Type="graph.user" /><NavigationProperty Name="authenticationStrength" Type="graph.strength" />').replace(
+    '</Schema>',
+    '<ComplexType Name="emptyType" /><EntityType Name="user"><Property Name="mail" Type="Edm.String" /></EntityType><EntityType Name="strength"><Property Name="combos" Type="Edm.String" /></EntityType></Schema>',
+  );
+  const added = readSchema(xml).filter((item) => !readSchema(schema()).includes(item));
+  assert.deepEqual(added, ['authenticationStrength.combos', 'empty', 'owner']);
+  assert.ok(readSchema(schema()).includes('session is a derivedControl'));
+});
+
+test('half a schema is refused', async () => {
+  const members = Array.from({ length: 20 }, (_, i) => `<Member Name="m${i}" />`).join('');
+  const large = schema().replace('<Member Name="block" Value="0" />', members);
+  const first = await run({ ...good(), 'conditional-access': large });
+  const second = await run(good(), first.names, first.state);
+  assert.deepEqual(second.state.conditionalAccess, first.state.conditionalAccess);
+  assert.match(second.report[0], /could not be used/);
+});
+
+test('a report that is too long for GitHub is cut between messages and says so', () => {
+  const text = formatReport(Array.from({ length: 700 }, (_, i) => `message ${i} ${'x'.repeat(300)}`));
+  assert.ok(text.length < 65_536);
+  assert.match(text, /and \d+ more/);
+  assert.equal(formatReport(['a', 'b']), 'a\n\nb');
+  assert.equal(formatReport([]), '');
 });
 
 test('every source has an https address', () => {

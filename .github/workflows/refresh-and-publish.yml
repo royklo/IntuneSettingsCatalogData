@@ -61,6 +61,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # The published names were checked before; the ones in the repo may have a typing mistake.
+          gh release download latest --pattern names.json --dir "$RUNNER_TEMP" || true
           gh release delete latest --yes --cleanup-tag 2>/dev/null || true
 
       - name: Create 'latest' release
@@ -75,7 +77,7 @@ jobs:
             data/settings.json \
             data/categories.json \
             data/last-updated.json \
-            $(ls data/names.json 2>/dev/null)
+            $(ls "$RUNNER_TEMP/names.json" 2>/dev/null)
 
       - name: Create dated release
         if: steps.check.outputs.changed == 'true'
@@ -88,6 +90,7 @@ jobs:
           gh release create "$TAG" \
             --title "Settings Catalog Data $TAG" \
             --notes "Snapshot from $(date -I)." \
+            --latest=false \
             data/settings.json \
             data/categories.json \
             data/last-updated.json
@@ -97,6 +100,7 @@ jobs:
     needs: refresh-and-publish
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       issues: write
@@ -153,6 +157,8 @@ jobs:
       # Compares with what is published, so a failed upload is repaired the next day.
       - name: Publish names in the 'latest' release
         run: |
+          # The download links in the README go to the release that is marked as latest.
+          gh release edit latest --latest
           gh release download latest --pattern names.json --output "$RUNNER_TEMP/published.json" || true
           if cmp -s data/names.json "$RUNNER_TEMP/published.json"; then echo "Already published"; exit 0; fi
           gh release upload latest data/names.json --clobber

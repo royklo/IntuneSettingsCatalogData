@@ -7,7 +7,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { serialize, updateNames, validateNames, type Source } from './names';
+import { formatReport, serialize, updateNames, validateNames, type Source } from './names';
 
 const NAMES_FILE = path.resolve(__dirname, '..', 'data', 'names.json');
 const STATE_FILE = path.resolve(__dirname, 'names-state.json');
@@ -42,8 +42,8 @@ async function main() {
 
   writeIfChanged(NAMES_FILE, serialize(names));
   writeIfChanged(STATE_FILE, serialize(state));
-  if (process.env.REPORT_FILE) fs.writeFileSync(process.env.REPORT_FILE, report.join('\n\n'), 'utf-8');
-  else if (report.length) console.log(`\n${report.join('\n\n')}`);
+  if (process.env.REPORT_FILE) fs.writeFileSync(process.env.REPORT_FILE, formatReport(report), 'utf-8');
+  else if (report.length) console.log(`\n${formatReport(report)}`);
 }
 
 main().catch((error) => {

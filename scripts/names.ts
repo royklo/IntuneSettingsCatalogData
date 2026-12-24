@@ -24,16 +24,26 @@ export interface Source {
 }
 interface NameSource extends Source {
   kind: Kind;
+  /** Leave out a name that another ID already has. */
+  uniqueNames?: boolean;
   parse: (text: string) => Entry[];
 }
 
 const GUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 /** Below this share of the last good run a source counts as broken. */
 const MIN_SHARE = 0.8;
+/** So many fewer is always normal: one row less in a list of four is not a broken source. */
+const MIN_LOSS = 2;
+/** Control and invisible characters, HTML, Markdown links and spreadsheet formulas. */
+const NOT_PLAIN = /[\p{Cc}\p{Cf}<>`\\]|&#?\w+;|\]\(|^[=+@]/u;
+const isPlain = (name: string) => name.length <= 200 && !NOT_PLAIN.test(name);
 
 export const emptyNames = (): Names => ({ schemaVersion: 1, roles: {}, apps: {}, passkeys: {}, guestUserTypes: {}, deviceClasses: {} });
 
 // ─── Reading the sources ───
+
+const ENTITIES: Record<string, string> = { '&amp;': '&', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' };
+const plainCell = (cell: string) => cell.replace(/&(?:amp|quot|#39|nbsp);/g, (code) => ENTITIES[code]).replace(/\\([!-/:-@[-`{-~])/g, '$1').trim();
 
 /** The rows below a Markdown table header, as cells. */
 function tableRows(text: string, header: RegExp): string[][] {
@@ -43,7 +53,7 @@ function tableRows(text: string, header: RegExp): string[][] {
   const rows: string[][] = [];
   for (const line of lines.slice(start + 2)) {
     if (!line.includes('|')) break;
-    rows.push(line.replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim()));
+    rows.push(line.replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map(plainCell));
   }
   return rows;
 }
@@ -98,6 +108,8 @@ export const SOURCES: NameSource[] = [
     id: 'apps-community',
     title: 'Microsoft apps added by the community (merill/microsoft-info)',
     kind: 'apps',
+    // It has "Exchange Online" for six other apps. Two apps with the same name would look equal in a comparison.
+    uniqueNames: true,
     url: `${COMMUNITY}/customdata/OtherMicrosoftApps.csv`,
     parse: (text) => csvRows(text).map((row) => [row.AppId, row.AppDisplayName]),
   },
@@ -113,7 +125,7 @@ export const SCHEMA_SOURCE: Source = {
 
 function checkCount(found: number, last: number | undefined): void {
   if (found === 0) throw new Error('nothing was found in it');
-  if (last !== undefined && found < last * MIN_SHARE) throw new Error(`it has ${found} entries, last time ${last}`);
+  if (last !== undefined && found < last * MIN_SHARE && last - found > MIN_LOSS) throw new Error(`it has ${found} entries, last time ${last}`);
 }
 
 /** The entries of a source by ID. One bad entry means the source has changed, so none of it is trusted. */
@@ -124,6 +136,7 @@ function checkEntries(entries: Entry[], last: number | undefined): Map<string, s
     const name = (rawName ?? '').trim();
     if (!GUID.test(id)) throw new Error(`${quote(id)} is not a valid ID`);
     if (!name) throw new Error(`${id} has no name`);
+    if (!isPlain(name)) throw new Error(`the name of ${id} is not plain text`);
     if ((result.get(id) ?? name) !== name) throw new Error(`${id} has two names: ${quote(result.get(id)!)} and ${quote(name)}`);
     result.set(id, name);
   }
@@ -136,14 +149,17 @@ export function validateNames(names: Names): void {
   for (const kind of KINDS) {
     if (!names[kind]) throw new Error(`names.json has no "${kind}"`);
     for (const [id, name] of Object.entries(names[kind])) {
-      if (!GUID.test(id) || typeof name !== 'string' || !name.trim()) throw new Error(`names.json has a wrong entry in "${kind}": ${id}`);
+      if (!GUID.test(id) || typeof name !== 'string' || !name.trim() || !isPlain(name)) throw new Error(`names.json has a wrong entry in "${kind}": ${id}`);
     }
   }
 }
 
 // ─── Conditional Access schema ───
 
-/** Every property and enum value that a Conditional Access policy can have, as the path in the policy and as 'enum = value'. */
+/** Links to other objects that are part of the policy. Another link, to a user for example, would lead through all of Graph. */
+const FOLLOWED_LINKS = ['authenticationStrength', 'combinationConfigurations'];
+
+/** All that a Conditional Access policy can have: the path of every property, 'path is a type' for each variant and 'enum = value'. */
 export function readSchema(xml: string): string[] {
   // ponytail: regex instead of an XML parser. The file is generated and flat; a new layout finds nothing and is refused.
   const types = new Map<string, { base?: string; body: string }>();
@@ -166,14 +182,16 @@ export function readSchema(xml: string): string[] {
   const bases = (name: string): string[] => (types.has(name) ? [name, ...bases(types.get(name)!.base ?? '')] : []);
   const withDerived = (name: string): string[] => [name, ...[...types].filter(([, { base }]) => base === name).flatMap(([other]) => withDerived(other))];
   const visit = (family: string[], path: string, parents: string[]) => {
-    const properties = [...new Set(family.flatMap(bases))].flatMap((name) => [...types.get(name)!.body.matchAll(/<(?:Navigation)?Property(\s[^>]*)>/g)]);
+    for (const variant of family.slice(1)) found.add(`${path} is a ${variant}`);
+    const properties = [...new Set(family.flatMap(bases))].flatMap((name) => [...types.get(name)!.body.matchAll(/<(Navigation)?Property(\s[^>]*)>/g)]);
     // A type without properties of its own is still something new to know about.
     if (!properties.length) found.add(path);
-    for (const [, tag] of properties) {
+    for (const [, link, tag] of properties) {
+      const name = attribute(tag, 'Name')!;
       const type = local(attribute(tag, 'Type')!);
-      const next = path ? `${path}.${attribute(tag, 'Name')}` : attribute(tag, 'Name')!;
+      const next = path ? `${path}.${name}` : name;
       for (const value of enums.get(type) ?? []) found.add(`${type} = ${value}`);
-      if (types.has(type) && !parents.includes(type)) visit(withDerived(type), next, [...parents, type]);
+      if (types.has(type) && !parents.includes(type) && (!link || FOLLOWED_LINKS.includes(name))) visit(withDerived(type), next, [...parents, type]);
       else found.add(next);
     }
   };
@@ -224,11 +242,14 @@ export async function updateNames(currentNames: Names, currentState: Partial<Sta
       continue;
     }
     state.counts[source.id] = entries.size;
+    const usedNames = () => new Set(Object.values(names[source.kind]).map((name) => name.toLowerCase()));
     for (const [id, name] of entries) {
       if (decided.has(id)) continue;
       decided.add(id);
       const published = KINDS.map((kind) => names[kind][id]).find(Boolean);
-      if (!published) {
+      if (!published && source.uniqueNames && usedNames().has(name.toLowerCase())) {
+        console.log(`Left out ${name} (${id}): another ID has this name`);
+      } else if (!published) {
         names[source.kind][id] = name;
         added.push(`${source.kind}: ${name} (${id})`);
       } else if (published === name) {
@@ -262,6 +283,16 @@ export async function updateNames(currentNames: Names, currentState: Partial<Sta
   state.counts = sorted(state.counts as never) as never;
   state.differences = sorted(state.differences);
   return { names, state, report, added };
+}
+
+/** One text for a GitHub issue, which holds at most 65536 characters. */
+export function formatReport(report: string[]): string {
+  let text = '';
+  for (const [i, message] of report.entries()) {
+    if (text.length + message.length > 60_000) return `${text}\n\n...and ${report.length - i} more. All differences are in \`scripts/names-state.json\`.`;
+    text += (text && '\n\n') + message;
+  }
+  return text;
 }
 
 export const serialize = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
