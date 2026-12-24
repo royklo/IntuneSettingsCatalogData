@@ -74,7 +74,8 @@ jobs:
             --latest \
             data/settings.json \
             data/categories.json \
-            data/last-updated.json
+            data/last-updated.json \
+            $(ls data/names.json 2>/dev/null)
 
       - name: Create dated release
         if: steps.check.outputs.changed == 'true'
@@ -90,3 +91,68 @@ jobs:
             data/settings.json \
             data/categories.json \
             data/last-updated.json
+
+  # A separate job, so that a problem with the names never stops the settings, or the other way round.
+  names:
+    needs: refresh-and-publish
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # The branch as it is now, with the settings commit of the job above.
+          ref: ${{ github.ref_name }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Update names and check Conditional Access
+        env:
+          REPORT_FILE: ${{ runner.temp }}/report.md
+        run: npm run fetch-names
+
+      # Before the commit: if this fails, nothing is remembered and it is reported tomorrow.
+      - name: Report in an issue
+        env:
+          REPORT_FILE: ${{ runner.temp }}/report.md
+        run: |
+          if [ ! -s "$REPORT_FILE" ]; then echo "Nothing to report"; exit 0; fi
+          gh label create names-check --description "Daily check of names and Conditional Access" --force
+          number=$(gh issue list --label names-check --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file "$REPORT_FILE"
+          else
+            gh issue create --label names-check --title "Names and Conditional Access: something to check" --body-file "$REPORT_FILE"
+          fi
+
+      - name: Commit names to repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f data/names.json scripts/names-state.json
+          if git diff --cached --quiet; then echo "No changes in the names"; exit 0; fi
+          git commit -m "chore: update names list $(date -I)"
+          git push
+
+      # Compares with what is published, so a failed upload is repaired the next day.
+      - name: Publish names in the 'latest' release
+        run: |
+          gh release download latest --pattern names.json --output "$RUNNER_TEMP/published.json" || true
+          if cmp -s data/names.json "$RUNNER_TEMP/published.json"; then echo "Already published"; exit 0; fi
+          gh release upload latest data/names.json --clobber
