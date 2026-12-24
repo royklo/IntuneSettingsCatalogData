@@ -8,9 +8,9 @@ on:
 permissions:
   contents: write
 
-# A manual run waits for the daily one: both change the same files and releases.
+# Runs wait for each other, on every branch: they all change the same releases.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}
   cancel-in-progress: false
 
 jobs:
