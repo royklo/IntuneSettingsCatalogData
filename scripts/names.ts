@@ -35,7 +35,7 @@ const MIN_SHARE = 0.8;
 /** So many fewer is always normal: one row less in a list of four is not a broken source. */
 const MIN_LOSS = 2;
 /** Control and invisible characters, HTML, Markdown links and spreadsheet formulas. */
-const NOT_PLAIN = /[\p{Cc}\p{Cf}<>`\\]|&#?\w+;|\]\(|^[=+@]/u;
+const NOT_PLAIN = /[\p{Cc}\p{Cf}<>`\\]|&#?\w+;|\]\(|^[=+@-]/u;
 const isPlain = (name: string) => name.length <= 200 && !NOT_PLAIN.test(name);
 
 export const emptyNames = (): Names => ({ schemaVersion: 1, roles: {}, apps: {}, passkeys: {}, guestUserTypes: {}, deviceClasses: {} });
@@ -148,9 +148,9 @@ function checkEntries(entries: Entry[], last: number | undefined): Map<string, s
 
 /** Guards the published file against a typing mistake in a manual change. */
 export function validateNames(names: Names): void {
-  if (names.schemaVersion !== 1) throw new Error('names.json does not have schemaVersion 1');
+  if (names?.schemaVersion !== 1) throw new Error('names.json does not have schemaVersion 1');
   for (const kind of KINDS) {
-    if (!names[kind]) throw new Error(`names.json has no "${kind}"`);
+    if (Object.prototype.toString.call(names[kind]) !== '[object Object]') throw new Error(`names.json has no usable "${kind}"`);
     for (const [id, name] of Object.entries(names[kind])) {
       if (!GUID.test(id) || typeof name !== 'string' || !name.trim() || !isPlain(name)) throw new Error(`names.json has a wrong entry in "${kind}": ${id}`);
     }

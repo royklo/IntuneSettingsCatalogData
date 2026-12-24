@@ -129,6 +129,8 @@ test('a names file with a mistake in it is not accepted', () => {
   assert.throws(() => validateNames({ ...emptyNames(), roles: { [id(1)]: ' ' } }));
   assert.throws(() => validateNames({ ...emptyNames(), roles: undefined } as never));
   assert.throws(() => validateNames({ ...emptyNames(), schemaVersion: 2 } as never));
+  for (const roles of [[], 'text', 5]) assert.throws(() => validateNames({ ...emptyNames(), roles } as never));
+  assert.throws(() => validateNames(null as never));
   assert.throws(() => validateNames({ ...emptyNames(), schemaVersion: undefined } as never));
 });
 
@@ -180,7 +182,7 @@ test('a table without rows is refused, also the first time', async () => {
   assert.deepEqual(state.failing, ['roles-docs']);
 });
 
-for (const bad of ['a\tb', 'Microsoft\u202eTeams', '<b>x</b>', '=HYPERLINK("x")', 'A &copy; B', 'x'.repeat(201)]) {
+for (const bad of ['a\tb', 'Microsoft\u202eTeams', '<b>x</b>', '=HYPERLINK("x")', '-1+cmd()', 'A &copy; B', 'x'.repeat(201)]) {
   test(`a name that is not plain text is refused: ${JSON.stringify(bad.slice(0, 20))}`, async () => {
     const { names, report } = await run({ ...good(), 'apps-community': csv([[id(34), bad]], 'GitHub') });
     assert.equal(names.apps[id(34)], undefined);
