@@ -1,13 +1,13 @@
 /**
  * Updates data/names.json from public sources and checks the Conditional Access schema. No sign-in needed.
- * What Roy has to know goes to the file in REPORT_FILE, or to the screen. The rules are in names.ts.
+ * What Roy has to know goes to files in the folder REPORT_DIR, or to the screen. The rules are in names.ts.
  *
  * Usage: npm run fetch-names
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { formatReport, serialize, updateNames, validateNames, type Source } from './names';
+import { serialize, splitReport, updateNames, validateNames, type Source } from './names';
 
 const NAMES_FILE = path.resolve(__dirname, '..', 'data', 'names.json');
 const STATE_FILE = path.resolve(__dirname, 'names-state.json');
@@ -42,8 +42,11 @@ async function main() {
 
   writeIfChanged(NAMES_FILE, serialize(names));
   writeIfChanged(STATE_FILE, serialize(state));
-  if (process.env.REPORT_FILE) fs.writeFileSync(process.env.REPORT_FILE, formatReport(report), 'utf-8');
-  else if (report.length) console.log(`\n${formatReport(report)}`);
+  const folder = process.env.REPORT_DIR;
+  if (folder) {
+    fs.mkdirSync(folder, { recursive: true });
+    splitReport(report).forEach((part, i) => fs.writeFileSync(path.join(folder, `${String(i + 1).padStart(3, '0')}.md`), part, 'utf-8'));
+  } else if (report.length) console.log(`\n${report.join('\n\n')}`);
 }
 
 main().catch((error) => {

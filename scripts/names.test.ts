@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SOURCES, emptyNames, formatReport, readSchema, serialize, updateNames, validateNames } from './names';
+import { SOURCES, emptyNames, splitReport, readSchema, serialize, updateNames, validateNames } from './names';
 
 const id = (n: number) => `${String(n).padStart(8, '0')}-aaaa-4bbb-8ccc-dddddddddddd`;
 const rolesPage = (rows: [string, string][]) =>
@@ -128,6 +128,8 @@ test('a names file with a mistake in it is not accepted', () => {
   assert.throws(() => validateNames({ ...emptyNames(), roles: { 'NOT-A-GUID': 'x' } }));
   assert.throws(() => validateNames({ ...emptyNames(), roles: { [id(1)]: ' ' } }));
   assert.throws(() => validateNames({ ...emptyNames(), roles: undefined } as never));
+  assert.throws(() => validateNames({ ...emptyNames(), schemaVersion: 2 } as never));
+  assert.throws(() => validateNames({ ...emptyNames(), schemaVersion: undefined } as never));
 });
 
 test('the Conditional Access schema is read with nested, base and derived types and enum values', () => {
@@ -234,13 +236,27 @@ test('half a schema is refused', async () => {
   assert.match(second.report[0], /could not be used/);
 });
 
-test('a report that is too long for GitHub is cut between messages and says so', () => {
-  const text = formatReport(Array.from({ length: 700 }, (_, i) => `message ${i} ${'x'.repeat(300)}`));
-  assert.ok(text.length < 65_536);
-  assert.match(text, /and \d+ more/);
-  assert.equal(formatReport(['a', 'b']), 'a\n\nb');
-  assert.equal(formatReport([]), '');
+test('a long report is split into parts that GitHub accepts, and nothing is lost', () => {
+  const messages = [...Array.from({ length: 700 }, (_, i) => `message ${i} ${'x'.repeat(300)}`), 'y'.repeat(150_000), 'last'];
+  const parts = splitReport(messages);
+  assert.ok(parts.every((part) => part.length < 65_536));
+  assert.equal(parts.join('').replace(/\s/g, ''), messages.join('').replace(/\s/g, ''));
+  assert.deepEqual(splitReport(['a', 'b']), ['a\n\nb']);
+  assert.deepEqual(splitReport([]), []);
 });
+
+for (const [what, row] of [
+  ['a quote that is not closed', `"${id(34)}","App D,"","GitHub"`],
+  ['text after a closing quote', `"${id(34)}","App" D,"","GitHub"`],
+  ['a cell too few', `"${id(34)}","App D"`],
+]) {
+  test(`a CSV with a damaged row is refused: ${what}`, async () => {
+    const { names, state } = await run({ ...good(), 'apps-community': `${csv([[id(35), 'App E']], 'GitHub')}\r\n${row}` });
+    assert.equal(names.apps[id(34)], undefined);
+    assert.equal(names.apps[id(35)], undefined);
+    assert.deepEqual(state.failing, ['apps-community']);
+  });
+}
 
 test('every source has an https address', () => {
   assert.equal(SOURCES.length, 5);

@@ -60,11 +60,13 @@ function tableRows(text: string, header: RegExp): string[][] {
 
 function csvRows(text: string): Record<string, string>[] {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean);
-  // ponytail: no line breaks inside a cell; none of the sources has them, and a cut row is refused as a bad ID.
+  // ponytail: no line breaks inside a cell; none of the sources has them, and a cut row is refused.
+  const valid = /^(?:"(?:[^"]|"")*"|[^",]*)(?:,(?:"(?:[^"]|"")*"|[^",]*))*$/;
   const cells = (line: string) => [...line.matchAll(/(?:^|,)(?:"((?:[^"]|"")*)"|([^,]*))/g)].map((m) => (m[1] ?? m[2]).replaceAll('""', '"'));
   const header = cells(lines[0] ?? '');
   return lines.slice(1).map((line) => {
     const row = cells(line);
+    if (!valid.test(line) || row.length !== header.length) throw new Error('it has a damaged row');
     return Object.fromEntries(header.map((column, i) => [column, row[i] ?? '']));
   });
 }
@@ -146,6 +148,7 @@ function checkEntries(entries: Entry[], last: number | undefined): Map<string, s
 
 /** Guards the published file against a typing mistake in a manual change. */
 export function validateNames(names: Names): void {
+  if (names.schemaVersion !== 1) throw new Error('names.json does not have schemaVersion 1');
   for (const kind of KINDS) {
     if (!names[kind]) throw new Error(`names.json has no "${kind}"`);
     for (const [id, name] of Object.entries(names[kind])) {
@@ -285,14 +288,15 @@ export async function updateNames(currentNames: Names, currentState: Partial<Sta
   return { names, state, report, added };
 }
 
-/** One text for a GitHub issue, which holds at most 65536 characters. */
-export function formatReport(report: string[]): string {
-  let text = '';
-  for (const [i, message] of report.entries()) {
-    if (text.length + message.length > 60_000) return `${text}\n\n...and ${report.length - i} more. All differences are in \`scripts/names-state.json\`.`;
-    text += (text && '\n\n') + message;
+/** The report in parts that fit in a GitHub issue or comment, which holds at most 65536 characters. */
+export function splitReport(report: string[]): string[] {
+  const parts: string[] = [];
+  for (const message of report.flatMap((text) => text.match(/[\s\S]{1,60000}/g) ?? [])) {
+    const last = parts.length - 1;
+    if (last >= 0 && parts[last].length + message.length <= 60_000) parts[last] += `\n\n${message}`;
+    else parts.push(message);
   }
-  return text;
+  return parts;
 }
 
 export const serialize = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
