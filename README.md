@@ -36,6 +36,7 @@ A GitHub Actions workflow runs daily at 06:00 UTC:
 { "schemaVersion": 1, "roles": { "62e90394-69f5-4237-9190-012177145e10": "Global Administrator" }, "apps": {}, "passkeys": {}, "guestUserTypes": {}, "deviceClasses": {} }
 ```
 
+- **Look an ID up in all sections.** A Conditional Access policy, for example, also lists the guest user types as roles.
 - **Updated daily** after the settings, without changing `last-updated.json`.
 - **A name that is published stays.** New IDs are added. If a source gives another name, or an ID disappears, nothing changes in the file.
 - **To correct a name**, change it in `data/names.json`.
