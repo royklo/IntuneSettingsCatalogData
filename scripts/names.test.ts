@@ -236,6 +236,12 @@ test('half a schema is refused', async () => {
   const second = await run(good(), first.names, first.state);
   assert.deepEqual(second.state.conditionalAccess, first.state.conditionalAccess);
   assert.match(second.report[0], /could not be used/);
+  assert.match(second.report[0], /make `conditionalAccess` an empty list/);
+  const reset = await run(good(), second.names, { ...second.state, conditionalAccess: [] });
+  assert.deepEqual(reset.report, []);
+  assert.deepEqual(reset.state.conditionalAccess, readSchema(schema()));
+  const fewer = await run({ ...good(), 'roles-docs': rolesPage([[id(1), 'Role 1']]) }, first.names, first.state);
+  assert.match(fewer.report[0], /lower `roles-docs` under `counts`/);
 });
 
 test('a long report is split into parts that GitHub accepts, and nothing is lost', () => {

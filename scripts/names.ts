@@ -226,8 +226,9 @@ export async function updateNames(currentNames: Names, currentState: Partial<Sta
       console.warn(`${source.title}: not used, ${reason}`);
       if (!state.failing.includes(source.id)) {
         state.failing = [...state.failing, source.id].sort();
+        const reset = source === SCHEMA_SOURCE ? 'make `conditionalAccess` an empty list' : `lower \`${source.id}\` under \`counts\``;
         report.push(
-          `**${source.title} could not be used:** ${reason}.\nThe last good data stays in place. It is tried again every day, and you do not get this message again for the same problem. If it does not go away, check [the source](${source.url}). If the source really became smaller, lower its number in \`scripts/names-state.json\`.`,
+          `**${source.title} could not be used:** ${reason}.\nThe last good data stays in place. It is tried again every day, and you do not get this message again for the same problem. If it does not go away, check [the source](${source.url}). If the source really became smaller, ${reset} in \`scripts/names-state.json\`.`,
         );
       }
       return undefined;
