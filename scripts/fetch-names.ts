@@ -13,9 +13,10 @@ const NAMES_FILE = path.resolve(__dirname, '..', 'data', 'names.json');
 const STATE_FILE = path.resolve(__dirname, 'names-state.json');
 
 async function download({ url }: Source): Promise<string> {
+  // Six slow sources take at most 9 minutes together, within the 15 minutes of the job.
   for (let attempt = 1; ; attempt++) {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+      const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
       if (!response.ok) throw new Error(`the download failed with HTTP ${response.status}`);
       return await response.text();
     } catch (error) {
