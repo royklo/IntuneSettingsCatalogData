@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+# Runs wait for each other, on every branch: they all change the same releases.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   refresh-and-publish:
     runs-on: ubuntu-latest
@@ -15,6 +20,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The branch as it is now: a run that had to wait would otherwise start from an old version.
+          ref: ${{ github.ref_name }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -61,6 +69,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # The published names were checked before. Only without them, take the ones in the repo, if that file can be read.
+          gh release download latest --pattern names.json --dir "$RUNNER_TEMP" \
+            || { jq empty data/names.json && cp data/names.json "$RUNNER_TEMP/names.json"; } \
+            || echo "No names in this release; the names job adds them"
           gh release delete latest --yes --cleanup-tag 2>/dev/null || true
 
       - name: Create 'latest' release
@@ -74,7 +86,8 @@ jobs:
             --latest \
             data/settings.json \
             data/categories.json \
-            data/last-updated.json
+            data/last-updated.json \
+            $(ls "$RUNNER_TEMP/names.json" 2>/dev/null)
 
       - name: Create dated release
         if: steps.check.outputs.changed == 'true'
@@ -87,6 +100,77 @@ jobs:
           gh release create "$TAG" \
             --title "Settings Catalog Data $TAG" \
             --notes "Snapshot from $(date -I)." \
+            --latest=false \
             data/settings.json \
             data/categories.json \
             data/last-updated.json
+
+  # A separate job, so that a problem with the names never stops the settings, or the other way round.
+  names:
+    needs: refresh-and-publish
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # The branch as it is now, with the settings commit of the job above.
+          ref: ${{ github.ref_name }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Update names and check Conditional Access
+        env:
+          REPORT_DIR: ${{ runner.temp }}/report
+        run: npm run fetch-names
+
+      # Before the commit: if this fails, nothing is remembered and it is reported tomorrow.
+      - name: Report in an issue
+        env:
+          REPORT_DIR: ${{ runner.temp }}/report
+        run: |
+          if [ -z "$(ls "$REPORT_DIR")" ]; then echo "Nothing to report"; exit 0; fi
+          gh label create names-check --description "Daily check of names and Conditional Access" --force
+          issue=$(gh issue list --label names-check --state open --limit 1 --json url --jq '.[0].url // empty')
+          for part in "$REPORT_DIR"/*.md; do
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --body-file "$part"
+            else
+              issue=$(gh issue create --label names-check --title "Names and Conditional Access: something to check" --body-file "$part")
+            fi
+          done
+
+      - name: Commit names to repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f data/names.json scripts/names-state.json
+          if git diff --cached --quiet; then echo "No changes in the names"; exit 0; fi
+          git commit -m "chore: update names list $(date -I)"
+          git push
+
+      # Compares with what is published, so a failed upload is repaired the next day.
+      - name: Publish names in the 'latest' release
+        run: |
+          # The download links in the README go to the release that is marked as latest.
+          gh release edit latest --latest
+          gh release download latest --pattern names.json --output "$RUNNER_TEMP/published.json" || true
+          if cmp -s data/names.json "$RUNNER_TEMP/published.json"; then echo "Already published"; exit 0; fi
+          gh release upload latest data/names.json --clobber
